@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, useCallback } from "react";
-import { useParams } from "react-router-dom";
-import { connectSocket } from "../socket/socket";
+import { useEffect, useState } from "react";
+import { socket } from "../socket/socket";
 import { api } from "../api/client";
+import { useParams, useNavigate } from "react-router-dom";
 
 interface IMessage {
   _id?: string;
+  channelId: string;
   userId: string;
   text: string;
   createdAt?: string;
@@ -12,89 +13,81 @@ interface IMessage {
 
 export default function Chat() {
   const { channelId } = useParams();
-  const socketRef = useRef<any>(null);
-
   const [messages, setMessages] = useState<IMessage[]>([]);
   const [text, setText] = useState("");
+  const navigate = useNavigate();
 
-  // 👇 Memoize loadMessages so React doesn't warn
-  const loadMessages = useCallback(async () => {
+  useEffect(() => {
+    const token = localStorage.getItem("token");
+
+    if (!token) {
+      navigate("/login");
+      return;
+    }
+
+    if (!channelId) return;
+
+    loadMessages(token);
+
+    socket.emit("join_channel", channelId);
+
+    socket.on("new_message", (msg: IMessage) => {
+      setMessages((prev) => [...prev, msg]);
+    });
+
+    return () => {
+      socket.off("new_message");
+    };
+  }, [channelId, navigate]);
+
+  const loadMessages = async (token: string) => {
     try {
       const res = await api.get<IMessage[]>(`/messages/${channelId}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("token")}` }
+        headers: { Authorization: `Bearer ${token}` },
       });
       setMessages(res.data);
     } catch (err) {
-      console.log(err);
+      console.log("Error loading messages:", err);
     }
-  }, [channelId]);
+  };
 
-  useEffect(() => {
-    socketRef.current = connectSocket();
+  const sendMessage = () => {
+    const userId = localStorage.getItem("userId");
+    if (!text.trim() || !userId) return;
 
-    socketRef.current.emit("join_channel", channelId);
-
-    // Listen for incoming live messages
-    socketRef.current.on("new_message", (msg: IMessage) => {
-      setMessages(prev => [...prev, msg]);
+    socket.emit("send_message", {
+      channelId,
+      userId,
+      text,
     });
 
-    // Load saved messages from DB
-    loadMessages();
-
-    return () => {
-      socketRef.current.off("new_message");
-    };
-  }, [channelId, loadMessages]); // now loadMessages can be added safely
-
-const sendMessage = async () => {
-  if (!text.trim()) return;
-
-  const token = localStorage.getItem("token");
-
-  // 1. Save message in DB
-  await api.post(`/messages/${channelId}`, { text }, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-
-  // 2. Emit message through websocket
-  socketRef.current.emit("send_message", {
-    channelId,
-    userId: localStorage.getItem("userId"),
-    text
-  });
-
-  setText("");
-};
+    setText("");
+  };
 
   return (
     <div style={{ padding: 20 }}>
-      <h1>Chat</h1>
+      <h2>Chat</h2>
 
-      <div style={{
-        border: "1px solid #ccc",
-        height: 300,
-        padding: 10,
-        overflowY: "auto"
-      }}>
+      <div style={{ marginBottom: 20 }}>
         {messages.length === 0 && <p>No messages yet...</p>}
 
-        {messages.map((msg, i) => (
-          <div key={msg._id ?? i}>
-            <strong>{msg.userId}:</strong> {msg.text}
+        {messages.map((msg) => (
+          <div key={msg._id} style={{ marginBottom: 8 }}>
+            <strong>{msg.userId}: </strong> {msg.text}
           </div>
         ))}
       </div>
 
-      <div style={{ marginTop: 10, display: "flex", gap: 10 }}>
-        <input
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          style={{ flex: 1, padding: 8 }}
-          placeholder="Type message..."
-        />
-        <button onClick={sendMessage}>Send</button>
-      </div>
+      <input
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder="Type a message..."
+      />
+      <button onClick={sendMessage}>Send</button>
+
+      <br /><br />
+
+      <button onClick={() => navigate("/channels")}>Back to channels</button>
     </div>
   );
 }
